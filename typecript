@@ -1,0 +1,327 @@
+import React, { useMemo, useRef, useState } from "react";
+import { Download, FileText, Github, Loader2, Moon, SunMedium, Wand2, Zap, Clipboard, Check, Upload } from "lucide-react";
+
+// --- Minimal stopwords list for extractive scoring ---
+const STOPWORDS = new Set(
+  [
+    "a","an","the","and","or","but","if","then","else","when","at","by","from","for","with","about","as","into","like","through","after","over","between","out","against","during","without","before","under","around","among",
+    "is","am","are","was","were","be","been","being","to","of","in","on","it","that","this","these","those","we","you","they","he","she","them","his","her","their","our","i"
+  ]
+);
+
+// --- Utility helpers ---
+const sentenceSplit = (text: string): string[] => {
+  return text
+    .replace(/\n+/g, " ")
+    .split(/(?<=[.!?])\s+(?=[A-Z0-9\"\'\(])/g)
+    .map(s => s.trim())
+    .filter(Boolean);
+};
+
+const wordTokens = (text: string): string[] => (
+  text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter(w => w && !STOPWORDS.has(w))
+);
+
+const summarizeExtractive = (text: string, maxSentences: number): string => {
+  const sentences = sentenceSplit(text);
+  if (sentences.length <= maxSentences) return sentences.join(" ");
+
+  const freq = new Map<string, number>();
+  for (const s of sentences) {
+    for (const w of wordTokens(s)) {
+      freq.set(w, (freq.get(w) || 0) + 1);
+    }
+  }
+  // Normalize scores
+  const maxFreq = Math.max(1, ...freq.values());
+  for (const [k, v] of freq.entries()) freq.set(k, v / maxFreq);
+
+  const scored = sentences.map((s, idx) => {
+    // Position bonus: earlier sentences often carry context in docs
+    const positionBonus = 1 - idx / sentences.length * 0.25;
+    const score = wordTokens(s).reduce((acc, w) => acc + (freq.get(w) || 0), 0) * positionBonus;
+    return { s, idx, score };
+  });
+
+  // Pick top N sentences, keep original order
+  const top = scored
+    .sort((a, b) => b.score - a.score)
+    .slice(0, maxSentences)
+    .sort((a, b) => a.idx - b.idx)
+    .map(x => x.s);
+
+  return top.join(" ");
+};
+
+const bulletize = (text: string): string[] => {
+  const sents = sentenceSplit(text);
+  const limit = Math.min(12, sents.length);
+  return sents.slice(0, limit);
+};
+
+const sampleDoc = `# Documentation Summarizer
+
+This tool ingests long technical documents—like API references, RFCs, and internal design docs—and converts them into concise, actionable briefs. It highlights key entities, call flows, and risks, saving engineers hours.
+
+## Core features
+- Paste raw text or upload content
+- Choose summarization style: bullet list, executive brief, or Q&A
+- Adjustable length and reading level
+
+### Why it helps
+Developers spend significant time scanning verbose docs. Summarized briefs surface what matters: assumptions, constraints, interfaces, and breaking changes.
+
+### Example
+For a 40-page API spec, the tool can produce a 10-bullet executive summary plus a checklist for integration.
+`;
+
+// --- Color theme hook ---
+const useTheme = () => {
+  const [dark, setDark] = useState(true);
+  React.useEffect(() => {
+    const root = document.documentElement;
+    if (dark) root.classList.add("dark"); else root.classList.remove("dark");
+  }, [dark]);
+  return { dark, setDark };
+};
+
+// --- Main Component ---
+export default function DocumentationSummarizerApp() {
+  const { dark, setDark } = useTheme();
+
+  const [input, setInput] = useState<string>(sampleDoc);
+  const [mode, setMode] = useState<"bullets" | "exec" | "qa">("exec");
+  const [maxSentences, setMaxSentences] = useState<number>(8);
+  const [loading, setLoading] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+
+  const summary = useMemo(() => {
+    if (!input.trim()) return "";
+    const raw = summarizeExtractive(input, maxSentences);
+    if (mode === "bullets") {
+      return bulletize(raw).map(b => `• ${b}`).join("\n");
+    }
+    if (mode === "qa") {
+      const sents = sentenceSplit(raw).slice(0, Math.min(6, maxSentences));
+      const qas = sents.map((s, i) => `Q${i + 1}. What is a key point?\nA. ${s}`);
+      return qas.join("\n\n");
+    }
+    // exec brief
+    return raw;
+  }, [input, mode, maxSentences]);
+
+  const handleSummarize = async () => {
+    setLoading(true);
+    // Simulate async model call (frontend-only demo)
+    await new Promise(r => setTimeout(r, 600));
+    setLoading(false);
+  };
+
+  const handleCopy = async () => {
+    if (!summary) return;
+    await navigator.clipboard.writeText(summary);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1200);
+  };
+
+  const handleDownload = () => {
+    const blob = new Blob([summary], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "summary.md";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleFile = async (file: File) => {
+    const text = await file.text();
+    setInput(text);
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 selection:bg-indigo-200/50 dark:selection:bg-indigo-400/30">
+      {/* Header */}
+      <header className="sticky top-0 z-30 backdrop-blur supports-[backdrop-filter]:bg-slate-50/60 dark:supports-[backdrop-filter]:bg-slate-950/60 border-b border-slate-200/60 dark:border-slate-800/80">
+        <div className="mx-auto max-w-6xl px-4 py-3 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <div className="h-8 w-8 rounded-xl bg-indigo-600 dark:bg-indigo-500 grid place-items-center shadow-sm">
+              <Wand2 className="h-4 w-4 text-white" />
+            </div>
+            <span className="font-semibold tracking-tight">DocSum</span>
+            <span className="ml-2 text-xs text-slate-500 dark:text-slate-400">Concise docs for busy devs</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <a
+              href="https://github.com/"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-800 px-3 py-1.5 text-sm hover:bg-slate-100 dark:hover:bg-slate-900 transition"
+            >
+              <Github className="h-4 w-4" />
+              <span>GitHub</span>
+            </a>
+            <button
+              onClick={() => setDark(!dark)}
+              className="inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 p-2 hover:bg-slate-100 dark:hover:bg-slate-900 transition"
+              aria-label="Toggle theme"
+            >
+              {dark ? <SunMedium className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Hero */}
+      <section className="mx-auto max-w-6xl px-4 pt-12 pb-6">
+        <div className="grid md:grid-cols-2 items-center gap-8">
+          <div>
+            <h1 className="text-3xl md:text-4xl font-semibold tracking-tight">
+              Documentation Summarizer
+            </h1>
+            <p className="mt-3 text-slate-600 dark:text-slate-400 max-w-prose">
+              Paste long technical docs and get clean, concise summaries. Save hours of reading. Powered by summarization models—wrapped in a sober, developer-first UI.
+            </p>
+            <div className="mt-5 flex flex-wrap gap-3">
+              <div className="inline-flex items-center gap-2 rounded-2xl border border-slate-200 dark:border-slate-800 px-3 py-1.5 text-sm">
+                <Zap className="h-4 w-4" /> Instant extractive demo
+              </div>
+              <div className="inline-flex items-center gap-2 rounded-2xl border border-slate-200 dark:border-slate-800 px-3 py-1.5 text-sm">
+                <FileText className="h-4 w-4" /> Paste or upload text
+              </div>
+            </div>
+          </div>
+          <div className="md:justify-self-end">
+            <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 md:p-6 shadow-sm w-full md:w-[32rem]">
+              <div className="text-xs uppercase tracking-wider text-slate-500 mb-2">Demo</div>
+              <div className="grid gap-3">
+                <div className="flex items-center gap-2">
+                  <label className="text-sm text-slate-600 dark:text-slate-400">Style</label>
+                  <div className="ml-auto flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-800 p-1">
+                    {(["exec","bullets","qa"] as const).map(m => (
+                      <button
+                        key={m}
+                        onClick={() => setMode(m)}
+                        className={`px-3 py-1.5 text-sm rounded-lg transition ${mode===m?"bg-indigo-600 text-white":"hover:bg-slate-100 dark:hover:bg-slate-800"}`}
+                      >{m === "exec" ? "Executive" : m === "bullets" ? "Bullets" : "Q&A"}</button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <label htmlFor="len" className="text-sm text-slate-600 dark:text-slate-400">Length</label>
+                  <input id="len" type="range" min={3} max={15} value={maxSentences} onChange={(e)=>setMaxSentences(parseInt(e.target.value))} className="w-full" />
+                  <span className="text-sm tabular-nums w-8 text-right">{maxSentences}</span>
+                </div>
+                <div className="grid md:grid-cols-2 gap-3">
+                  <button
+                    onClick={() => setInput(sampleDoc)}
+                    className="rounded-xl border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >Load sample</button>
+                  <button
+                    onClick={() => fileRef.current?.click()}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 px-3 py-2 text-sm hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <Upload className="h-4 w-4"/> Upload .txt/.md
+                  </button>
+                  <input ref={fileRef} type="file" accept=".txt,.md" className="hidden" onChange={(e)=>{const f=e.target.files?.[0]; if(f) void handleFile(f);}} />
+                </div>
+                <button
+                  onClick={handleSummarize}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 transition"
+                  disabled={loading || !input.trim()}
+                >
+                  {loading ? (<><Loader2 className="h-4 w-4 animate-spin"/> Summarizing…</>) : (<><Wand2 className="h-4 w-4"/> Summarize</>)}
+                </button>
+              </div>
+              <div className="mt-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3 max-h-56 overflow-auto">
+                <pre className="whitespace-pre-wrap text-sm leading-6 text-slate-800 dark:text-slate-200">{summary || "Your summary will appear here…"}</pre>
+              </div>
+              <div className="mt-3 flex items-center justify-end gap-2">
+                <button onClick={handleCopy} disabled={!summary} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 px-3 py-1.5 text-sm hover:bg-slate-100 dark:hover:bg-slate-900 disabled:opacity-50">
+                  {copied ? <Check className="h-4 w-4"/> : <Clipboard className="h-4 w-4"/>}
+                  {copied ? "Copied" : "Copy"}
+                </button>
+                <button onClick={handleDownload} disabled={!summary} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 px-3 py-1.5 text-sm hover:bg-slate-100 dark:hover:bg-slate-900 disabled:opacity-50">
+                  <Download className="h-4 w-4"/> Download .md
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Workspace */}
+      <main className="mx-auto max-w-6xl px-4 pb-16">
+        <div className="grid lg:grid-cols-2 gap-6">
+          <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 md:p-6 shadow-sm">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-medium">Input</h2>
+              <span className="text-xs text-slate-500">{new Intl.NumberFormat().format(input.trim().length)} chars</span>
+            </div>
+            <textarea
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              className="mt-3 h-64 w-full resize-y rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-3 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 text-sm leading-6"
+              placeholder="Paste your documentation text here…"
+            />
+            <p className="mt-2 text-xs text-slate-500">Tip: For PDFs, open and copy text for this demo. Backend file parsing can be wired later.</p>
+          </div>
+
+          <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 md:p-6 shadow-sm">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-medium">Summary</h2>
+              <div className="text-xs text-slate-500">Mode: {mode} • ~{maxSentences} sentences</div>
+            </div>
+            <div className="mt-3 h-64 overflow-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3">
+              <pre className="whitespace-pre-wrap text-sm leading-6">{summary || "Run a summary to see output…"}</pre>
+            </div>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button onClick={handleCopy} disabled={!summary} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 px-3 py-1.5 text-sm hover:bg-slate-100 dark:hover:bg-slate-900 disabled:opacity-50">
+                {copied ? <Check className="h-4 w-4"/> : <Clipboard className="h-4 w-4"/>}
+                {copied ? "Copied" : "Copy"}
+              </button>
+              <button onClick={handleDownload} disabled={!summary} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 px-3 py-1.5 text-sm hover:bg-slate-100 dark:hover:bg-slate-900 disabled:opacity-50">
+                <Download className="h-4 w-4"/> Download .md
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Features */}
+        <section className="mt-12">
+          <div className="grid md:grid-cols-3 gap-4">
+            {[
+              {
+                title: "Sober, mature UI",
+                desc: "Neutral slate palette, soft shadows, and focus on content readability.",
+              },
+              {
+                title: "Multiple styles",
+                desc: "Executive brief, bullet points, or quick Q&A—toggle as needed.",
+              },
+              {
+                title: "Backend-ready",
+                desc: "Wire your summarization API into the handler to replace the demo logic.",
+              },
+            ].map((f) => (
+              <div key={f.title} className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm">
+                <h3 className="font-medium">{f.title}</h3>
+                <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">{f.desc}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* Footer */}
+        <footer className="mt-12 border-t border-slate-200 dark:border-slate-800 pt-6 text-sm text-slate-500">
+          Built with React + TypeScript + Tailwind. Replace extractive demo with your summarization models via an API call.
+        </footer>
+      </main>
+    </div>
+  );
+}
